@@ -19,6 +19,10 @@
 typedef struct ConTransfer {
 	FILE* file;
 	char  path[112];
+	uint64_t size;
+	uint64_t transferred;
+	uint8_t  buffer[1024];
+	size_t   pending_len;
 } ConTransfer;
 
 typedef struct ConState {
@@ -42,6 +46,7 @@ typedef struct ConState {
 typedef struct ConCommand {
 	uint32_t command;
 	uint32_t length;
+	uint64_t file_size;
 	char     payload[120];
 } ConCommand;
 
@@ -84,6 +89,33 @@ static int ProcessArgs(int argc, char** argv) {
 	}
 
 	return 0;
+}
+
+static int FTGetFileSize(FILE* file, uint64_t* size) {
+#ifdef _WIN32
+	if (_fseeki64(file, 0, SEEK_END) != 0) {
+		return 0;
+	}
+
+	int64_t result = _ftelli64(file);
+
+	if (result < 0 || _fseeki64(file, 0, SEEK_SET) != 0) {
+		return 0;
+	}
+#else
+	if (fseeko(file, 0, SEEK_END) != 0) {
+		return 0;
+	}
+
+	int64_t result = (int64_t)ftello(file);
+
+	if (result < 0 || fseeko(file, 0, SEEK_SET) != 0) {
+		return 0;
+	}
+#endif
+
+	*size = (uint64_t)result;
+	return 1;
 }
 
 static char* SkipSpaces(char* str) {
@@ -299,7 +331,6 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		}
 
 		log_callback(GLB_LOG_INFO, path);
-		log_callback(GLB_LOG_INFO, "File is accessible. Transfer is not implemented yet.");
 
 		if (strlen(path) >= sizeof(destination->send.path)) {
 			log_callback(GLB_LOG_ERROR, "File path is too long");
@@ -324,10 +355,34 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 			return;
 		}
 
+		if (destination->state & (CON_STATE_F_SEND | CON_STATE_PENDING)) {
+			log_callback(GLB_LOG_WARN, "Outgoing transfer already active");
+			return;
+		}
+
+		if (destination->send.file) {
+			log_callback(GLB_LOG_WARN, "Outgoing file is already open");
+			return;
+		}
+
+		FILE* file = fopen(path, "rb");
+		if (!file) {
+			log_callback(GLB_LOG_ERROR, "Cannot open file");
+			return;
+		}
+
+		uint64_t file_size = 0;
+		if (!FTGetFileSize(file, &file_size)) {
+			fclose(file);
+			log_callback(GLB_LOG_ERROR, "Cannot determine file size");
+			return;
+		}
+
 		// Send logic
 		ConCommand cmd = { 0 };
 		cmd.command = CON_COMMAND_SEND;
 		cmd.length = (uint32_t)strlen(filename);
+		cmd.file_size = file_size;
 		memcpy(cmd.payload, filename, cmd.length + 1);
 
 		glbsendinfo_t info = { 0 };
@@ -337,8 +392,14 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		info.len = sizeof(cmd);
 		if (glb_send(ctx, &info) != GLB_SUCCESS) {
 			log_callback(GLB_LOG_ERROR, "Cannot send file");
+			fclose(file);
 			return;
 		}
+
+		destination->send.file = file;
+		destination->send.size = file_size;
+		destination->send.transferred = 0;
+		destination->send.pending_len = 0;
 
 		snprintf(destination->send.path, 112, "%s", path);
 		destination->state |= CON_STATE_PENDING;
@@ -398,28 +459,23 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 						break;
 					}
 
-					if (cmd.length == 0 ||
-						cmd.length >= sizeof(connection->recv.path) ||
-						cmd.length >= sizeof(cmd.payload) ||
-						cmd.payload[cmd.length] != '\0') {
-						log_callback(GLB_LOG_WARN, "Invalid filename");
-						break;
-					}
-
-					/* Filename must not contain path separators */
-					if (strchr(cmd.payload, '/') ||
-						strchr(cmd.payload, '\\') ||
-						strcmp(cmd.payload, ".") == 0 ||
-						strcmp(cmd.payload, "..") == 0) {
-						log_callback(GLB_LOG_WARN, "Invalid filename");
-						break;
-					}
-
-					memcpy(connection->recv.path, cmd.payload, cmd.length + 1);
 					connection->recv.file = fopen(connection->recv.path, "wb");
 
 					if (!connection->recv.file) {
 						log_callback(GLB_LOG_ERROR, "Cannot create destination file");
+						log_callback(GLB_LOG_ERROR, connection->recv.path);
+						break;
+					}
+
+					connection->recv.size = cmd.file_size;
+					connection->recv.transferred = 0;
+					connection->recv.pending_len = 0;
+
+					memcpy(connection->recv.path, cmd.payload, cmd.length + 1);
+
+					if (!connection->recv.file) {
+						log_callback(GLB_LOG_ERROR, "Cannot create destination file");
+						log_callback(GLB_LOG_ERROR, connection->recv.path);
 						break;
 					}
 
@@ -433,13 +489,21 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 
 					connection->state |= CON_STATE_F_RECV;
 
+					if (connection->recv.size == 0) {
+						fclose(connection->recv.file);
+						connection->recv.file = NULL;
+						connection->recv.path[0] = '\0';
+						connection->state &= ~CON_STATE_F_RECV;
+
+						log_callback(GLB_LOG_INFO, "Received empty file");
+					}
+
 					log_callback(GLB_LOG_INFO, "Incoming file accepted");
 
 					break;
 				}
 				case CON_COMMAND_ACK: {
-					if (!(connection->state & CON_STATE_PENDING) ||
-						!connection->send.path[0]) {
+					if (!(connection->state & CON_STATE_PENDING) || !connection->send.file) {
 						log_callback(GLB_LOG_WARN, "Unexpected ACK");
 						break;
 					}
@@ -480,6 +544,11 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 		}
 		case 1: {
 			// File data.
+			if (!(connection->state & CON_STATE_F_RECV) || !connection->recv.file) {
+				log_callback(GLB_LOG_WARN, "Received file data without active transfer");
+				break;
+			}
+
 			uint8_t buffer[1024];
 
 			glbrecvinfo_t info = { 0 };
@@ -494,15 +563,9 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 				return;
 			}
 
-			if (!(connection->state & CON_STATE_F_RECV) ||
-				!connection->recv.file) {
-				log_callback(GLB_LOG_WARN,
-					"Received file data without active transfer");
-				return;
-			}
-
-			if (info.datalen == 0) {
-				return;
+			if (info.datalen == 0 || info.datalen > connection->recv.size - connection->recv.transferred) {
+				log_callback(GLB_LOG_ERROR, "Invalid file data size");
+				break;
 			}
 
 			size_t written = fwrite(buffer, 1, info.datalen, connection->recv.file);
@@ -514,6 +577,17 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 				connection->recv.file = NULL;
 				connection->recv.path[0] = '\0';
 				connection->state &= ~CON_STATE_F_RECV;
+			}
+
+			connection->recv.transferred += written;
+
+			if (connection->recv.transferred == connection->recv.size) {
+				fclose(connection->recv.file);
+				connection->recv.file = NULL;
+				connection->recv.path[0] = '\0';
+				connection->state &= ~CON_STATE_F_RECV;
+
+				log_callback(GLB_LOG_INFO, "File transfer completed");
 			}
 
 			break;
@@ -528,10 +602,92 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 
 static void ProcessSend(glbctx_t* ctx) {
 	for (uint32_t i = 0; i < MAX_CONNECTIONS; i++) {
-		if ((connections[i].state & CON_STATE_F_SEND) &&
-			!(connections[i].state & CON_STATE_PENDING)) {
-			// Send next file chunk.
+		ConState* connection = &connections[i];
+		ConTransfer* transfer = &connection->send;
+
+		if (!(connection->state & CON_STATE_F_SEND) ||
+			(connection->state & CON_STATE_PENDING)) {
+			continue;
 		}
+
+		if (!transfer->file) {
+			log_callback(GLB_LOG_ERROR, "Outgoing file is not open");
+			connection->state &= ~CON_STATE_F_SEND;
+			continue;
+		}
+
+		/* Read next block if there is no pending data */
+		if (transfer->pending_len == 0) {
+			uint64_t remaining = transfer->size - transfer->transferred;
+
+			if (remaining == 0) {
+				fclose(transfer->file);
+				transfer->file = NULL;
+				transfer->path[0] = '\0';
+				connection->state &= ~CON_STATE_F_SEND;
+
+				log_callback(GLB_LOG_INFO, "File transfer completed");
+				continue;
+			}
+
+			size_t block_size = sizeof(transfer->buffer);
+
+			if (remaining < block_size) {
+				block_size = (size_t)remaining;
+			}
+
+			size_t read = fread(transfer->buffer, 1, block_size, transfer->file);
+
+			if (read == 0) {
+				log_callback(GLB_LOG_ERROR, "Failed to read file");
+
+				fclose(transfer->file);
+				transfer->file = NULL;
+				transfer->path[0] = '\0';
+				connection->state &= ~CON_STATE_F_SEND;
+				continue;
+			}
+
+			transfer->pending_len = read;
+		}
+
+		/* Try to enqueue the pending block */
+		glbsendinfo_t info = { 0 };
+		info.channel_id = 1;
+		info.con = connection->con;
+		info.data = transfer->buffer;
+		info.len = transfer->pending_len;
+
+		int result = glb_send(ctx, &info);
+
+		if (result == GLB_SUCCESS) {
+			transfer->transferred += transfer->pending_len;
+			transfer->pending_len = 0;
+		}
+		else if (result == GLB_ERROR_QUEUE_FULL) {
+			/* Keep pending data and retry on next iteration */
+			continue;
+		}
+		else {
+			log_callback(GLB_LOG_ERROR, "Failed to send file data");
+
+			fclose(transfer->file);
+			transfer->file = NULL;
+			transfer->path[0] = '\0';
+			transfer->pending_len = 0;
+			connection->state &= ~CON_STATE_F_SEND;
+			continue;
+		}
+
+		/* Check transfer completion */
+        if (transfer->transferred == transfer->size) {
+            fclose(transfer->file);
+            transfer->file = NULL;
+            transfer->path[0] = '\0';
+            connection->state &= ~CON_STATE_F_SEND;
+
+            log_callback(GLB_LOG_INFO, "File transfer completed");
+        }
 	}
 }
 
