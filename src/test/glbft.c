@@ -459,6 +459,7 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 						break;
 					}
 
+					memcpy(connection->recv.path, cmd.payload, cmd.length + 1);
 					connection->recv.file = fopen(connection->recv.path, "wb");
 
 					if (!connection->recv.file) {
@@ -470,8 +471,6 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 					connection->recv.size = cmd.file_size;
 					connection->recv.transferred = 0;
 					connection->recv.pending_len = 0;
-
-					memcpy(connection->recv.path, cmd.payload, cmd.length + 1);
 
 					if (!connection->recv.file) {
 						log_callback(GLB_LOG_ERROR, "Cannot create destination file");
