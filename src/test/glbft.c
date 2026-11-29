@@ -10,6 +10,35 @@
 
 #define MAX_CONNECTIONS 32
 
+#define CON_STATE_DISCONNECTED 0b00000000
+#define CON_STATE_READY        0b00000001
+#define CON_STATE_F_SEND       0b00000010
+#define CON_STATE_F_RECV       0b00000100
+#define CON_STATE_PENDING      0b10000000
+
+typedef struct ConState {
+	glbconn_t* con;
+	uint32_t state;
+	uint32_t _padding;
+	char data[112];
+} ConState;
+
+#define CON_COMMAND_NOP        0x00
+#define CON_COMMAND_ACK        0x01
+#define CON_COMMAND_SEND       0x02
+#define CON_COMMAND_END        0x03
+
+// client -> SEND -> server (ch = 0)
+// client <- ACK  <- server (ch = 0) 
+// client -> DATA -> server (ch = 1)
+// client -> END  -> server (ch = 0)
+
+typedef struct ConCommand {
+	uint32_t command;
+	uint32_t length;
+	char     payload[120];
+} ConCommand;
+
 static uint8_t     is_client   = 0;
 static uint8_t     is_ipv6     = 0;
 static const char* address     = NULL;
@@ -20,7 +49,7 @@ static glbchan_t   channels[2] = {0};
 
 static char        command[INPUT_BUFFER_LENGTH];
 
-static glbconn_t*  connections[MAX_CONNECTIONS] = { 0 };
+static ConState    connections[MAX_CONNECTIONS] = { 0 };
 
 static void log_callback(GLBLogLevel level, const char* message) {
 	const char* level_str = "";
@@ -152,8 +181,8 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 
 		if (is_client) {
 			log_callback(GLB_LOG_INFO, "Mode: Client");
-			if (connections[0]) {
-				PrintConnectionInfo(connections[0]);
+			if (connections[0].con) {
+				PrintConnectionInfo(connections[0].con);
 			}
 			else {
 				log_callback(GLB_LOG_WARN, "Not connected");
@@ -165,7 +194,7 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 			log_callback(GLB_LOG_INFO, "Mode: Server");
 
 			for (uint32_t i = 0; i < MAX_CONNECTIONS; i++) {
-				if (connections[i]) {
+				if (connections[i].con) {
 					count++;
 				}
 			}
@@ -190,11 +219,11 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		uint32_t count = 0;
 
 		for (uint32_t i = 0; i < MAX_CONNECTIONS; i++) {
-			if (connections[i]) {
+			if (connections[i].con) {
 				snprintf(buffer, sizeof(buffer), "Peer %u:", i);
 				log_callback(GLB_LOG_INFO, buffer);
 
-				PrintConnectionInfo(connections[i]);
+				PrintConnectionInfo(connections[i].con);
 				count++;
 			}
 		}
@@ -209,14 +238,14 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 	}
 
 	if (strcmp(cursor, "send") == 0) {
-		glbconn_t* destination = NULL;
+		ConState* destination = NULL;
 		char* path = args;
 
 		if (is_client) {
 			/* Client syntax: send <path> */
-			destination = connections[0];
+			destination = &connections[0];
 
-			if (!destination) {
+			if (!destination->con) {
 				log_callback(GLB_LOG_ERROR, "Not connected to server");
 				return;
 			}
@@ -235,7 +264,7 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 
 			path = SkipSpaces(end);
 
-			destination = connections[peer_id];
+			destination = &connections[peer_id];
 
 			if (!destination) {
 				log_callback(GLB_LOG_ERROR, "Peer not found");
@@ -257,6 +286,23 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		log_callback(GLB_LOG_INFO, "File is accessible. Transfer is not implemented yet.");
 
 		// Send logic
+		ConCommand cmd = { 0 };
+		cmd.command = CON_COMMAND_SEND;
+		cmd.length = strlen(path);
+		sprintf(cmd.payload, 120, "%s", path);
+
+		glbsendinfo_t info = { 0 };
+		info.channel_id = 0;
+		info.con = destination->con;
+		info.data = &cmd;
+		info.len = sizeof(cmd);
+		if (glb_send(ctx, &info) != GLB_SUCCESS) {
+			log_callback(GLB_LOG_ERROR, "Cannot send file");
+			return;
+		}
+
+		sprintf(destination->data, 112, "%s", path);
+		destination->state = CON_STATE_PENDING;
 
 		(void)destination;
 		(void)ctx;
@@ -264,6 +310,10 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 	}
 
 	log_callback(GLB_LOG_WARN, "Unknown command. Type 'help'.");
+}
+
+static void ProcessReceiveEvent(glbevent_t* event) {
+
 }
 
 static void LaunchClient() {
@@ -307,7 +357,8 @@ static void LaunchClient() {
 
 				case GLB_EVENT_CONNECT: {
 					// Connected to the server
-					connections[0] = event.connect.connection;
+					connections[0].con = event.connect.connection;
+					connections[0].state = CON_STATE_READY;
 
 					//glbconinfo_t coninfo = { 0 };
 					//glb_getconinfo(connections[0], &coninfo);
@@ -316,7 +367,7 @@ static void LaunchClient() {
 					//	coninfo.inet_addr, coninfo.inet_port, coninfo.state, coninfo.channel_count);
 					log_callback(GLB_LOG_INFO, "Connected!");
 					//log_callback(GLB_LOG_INFO, coninfo_str);
-					PrintConnectionInfo(connections[0]);
+					PrintConnectionInfo(connections[0].con);
 					break;
 				}
 
@@ -324,8 +375,14 @@ static void LaunchClient() {
 					// Disconnected form the server
 					log_callback(GLB_LOG_INFO, "Disconnected form server!");
 					log_callback(GLB_LOG_INFO, glb_getstring(event.disconnect.reason));
-					connections[0] = NULL;
+					connections[0].con = NULL;
+					connections[0].state = CON_STATE_DISCONNECTED;
 					keep_running = 0;
+					break;
+				}
+
+				case GLB_EVENT_RECEIVE: {
+					ProcessReceiveEvent(&event);
 					break;
 				}
 
@@ -353,7 +410,7 @@ static void LaunchClient() {
 	mutex_destroy(&mutex);
 
 	log_callback(GLB_LOG_INFO, "Exiting client...");
-	glb_close(connections[0]);
+	glb_close(connections[0].con);
 
 exit:
 	// Free context
@@ -362,8 +419,9 @@ exit:
 
 static int InsertConnection(glbconn_t* con) {
 	for (uint32_t i = 0; i < MAX_CONNECTIONS; i++) {
-		if (connections[i] == NULL) {
-			connections[i] = con;
+		if (connections[i].con == NULL) {
+			connections[i].con = con;
+			connections[i].state = CON_STATE_READY;
 			return (int)i;
 		}
 	}
@@ -373,8 +431,9 @@ static int InsertConnection(glbconn_t* con) {
 
 static int RemoveConnection(glbconn_t* con) {
 	for (uint32_t i = 0; i < MAX_CONNECTIONS; i++) {
-		if (connections[i] == con) {
-			connections[i] = NULL;
+		if (connections[i].con == con) {
+			connections[i].con = NULL;
+			connections[i].state = CON_STATE_DISCONNECTED;
 			return (int)i;
 		}
 	}
@@ -450,6 +509,11 @@ static void LaunchServer() {
 						log_callback(GLB_LOG_INFO, coninfo_str);
 					}
 
+					break;
+				}
+
+				case GLB_EVENT_RECEIVE: {
+					ProcessReceiveEvent(&event);
 					break;
 				}
 
