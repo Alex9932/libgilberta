@@ -16,11 +16,17 @@
 #define CON_STATE_F_RECV       0b00000100
 #define CON_STATE_PENDING      0b10000000
 
+typedef struct ConTransfer {
+	FILE* file;
+	char  path[112];
+} ConTransfer;
+
 typedef struct ConState {
 	glbconn_t* con;
 	uint32_t state;
 	uint32_t _padding;
-	char data[112];
+	ConTransfer send;
+	ConTransfer recv;
 } ConState;
 
 #define CON_COMMAND_NOP        0x00
@@ -135,6 +141,16 @@ static void PrintConnectionInfo(glbconn_t* connection) {
 	glb_getconinfo(connection, &coninfo);
 	snprintf(buffer, 256, "Peer - %s:%u", coninfo.inet_addr, coninfo.inet_port);
 	log_callback(GLB_LOG_INFO, buffer);
+}
+
+static ConState* FindConnection(glbconn_t* con) {
+	for (uint32_t i = 0; i < MAX_CONNECTIONS; i++) {
+		if (connections[i].con == con) {
+			return &connections[i];
+		}
+	}
+
+	return NULL;
 }
 
 static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
@@ -289,7 +305,7 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		ConCommand cmd = { 0 };
 		cmd.command = CON_COMMAND_SEND;
 		cmd.length = strlen(path);
-		sprintf(cmd.payload, 120, "%s", path);
+		snprintf(cmd.payload, 120, "%s", path);
 
 		glbsendinfo_t info = { 0 };
 		info.channel_id = 0;
@@ -301,19 +317,117 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 			return;
 		}
 
-		sprintf(destination->data, 112, "%s", path);
+		snprintf(destination->send.path, 112, "%s", path);
 		destination->state = CON_STATE_PENDING;
 
-		(void)destination;
-		(void)ctx;
 		return;
 	}
 
 	log_callback(GLB_LOG_WARN, "Unknown command. Type 'help'.");
 }
 
-static void ProcessReceiveEvent(glbevent_t* event) {
+static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
+	glbconn_t* con = event->receive.connection;
+	ConState* connection = FindConnection(con);
+	if (!connection) {
+		log_callback(GLB_LOG_WARN, "Received data from unknown connection");
+		return;
+	}
 
+	switch (event->receive.channel) {
+		case 0: {
+			ConCommand cmd = { 0 };
+
+			glbrecvinfo_t info = { 0 };
+			info.con = con;
+			info.channel_id = 0;
+			info.buffer = &cmd;
+			info.buflen = sizeof(cmd);
+
+			int result = glb_popdata(ctx, &info);
+			if (result != GLB_SUCCESS) {
+				log_callback(GLB_LOG_ERROR, "Failed to pop control message");
+				return;
+			}
+
+			if (info.datalen != sizeof(cmd)) {
+				log_callback(GLB_LOG_WARN, "Invalid control message size");
+				return;
+			}
+
+			switch (cmd.command) {
+				case CON_COMMAND_SEND: {
+					if (connection->state & CON_STATE_F_RECV) {
+						log_callback(GLB_LOG_WARN, "Already receiving a file");
+						break;
+					}
+
+					if (cmd.length == 0 || cmd.length >= sizeof(connection->recv.path)) {
+						log_callback(GLB_LOG_WARN, "Invalid filename");
+						break;
+					}
+
+					memcpy(connection->recv.path, cmd.payload, cmd.length);
+					connection->recv.path[cmd.length] = '\0';
+
+					connection->recv.file = fopen(connection->recv.path, "wb");
+					if (!connection->recv.file) {
+						log_callback(GLB_LOG_ERROR, "Cannot create destination file");
+						break;
+					}
+
+					connection->state |= CON_STATE_F_RECV;
+
+					ConCommand cmd = { 0 };
+					cmd.command = CON_COMMAND_ACK;
+
+					glbsendinfo_t info = { 0 };
+					info.channel_id = 0;
+					info.con = connection->con;
+					info.data = &cmd;
+					info.len = sizeof(cmd);
+					if (glb_send(ctx, &info) != GLB_SUCCESS) {
+						log_callback(GLB_LOG_ERROR, "Cannot send file");
+						return;
+					}
+
+					break;
+				}
+				case CON_COMMAND_ACK: {
+					// Peer accepted our file transfer.
+					break;
+				}
+				case CON_COMMAND_END: {
+					// Peer finished sending a file.
+					break;
+				}
+				default: {
+					log_callback(GLB_LOG_WARN, "Unknown control command");
+					break;
+				}
+			}
+
+			break;
+		}
+		case 1: {
+			// File data.
+			break;
+		}
+		default: {
+			log_callback(GLB_LOG_WARN, "Received data on unknown channel");
+			break;
+		}
+	}
+
+}
+
+static void ProcessSend(glbctx_t* ctx) {
+	for (uint32_t i = 0; i < MAX_CONNECTIONS; i++) {
+		if ((connections[i].state & CON_STATE_F_SEND) &&
+			!(connections[i].state & CON_STATE_PENDING)) {
+			// Send next file chunk.
+		}
+	}
 }
 
 static void LaunchClient() {
@@ -382,7 +496,7 @@ static void LaunchClient() {
 				}
 
 				case GLB_EVENT_RECEIVE: {
-					ProcessReceiveEvent(&event);
+					ProcessReceiveEvent(ctx, &event);
 					break;
 				}
 
@@ -402,6 +516,8 @@ static void LaunchClient() {
 		if (has_command) {
 			ProcessCommand(command, ctx);
 		}
+
+		ProcessSend(ctx);
 
 	}
 
@@ -513,7 +629,7 @@ static void LaunchServer() {
 				}
 
 				case GLB_EVENT_RECEIVE: {
-					ProcessReceiveEvent(&event);
+					ProcessReceiveEvent(ctx, &event);
 					break;
 				}
 
@@ -533,6 +649,8 @@ static void LaunchServer() {
 		if (has_command) {
 			ProcessCommand(command, ctx);
 		}
+
+		ProcessSend(ctx);
 	}
 
 
