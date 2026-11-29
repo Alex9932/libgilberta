@@ -282,7 +282,7 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 
 			destination = &connections[peer_id];
 
-			if (!destination) {
+			if (!destination->con) {
 				log_callback(GLB_LOG_ERROR, "Peer not found");
 				return;
 			}
@@ -301,11 +301,34 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		log_callback(GLB_LOG_INFO, path);
 		log_callback(GLB_LOG_INFO, "File is accessible. Transfer is not implemented yet.");
 
+		if (strlen(path) >= sizeof(destination->send.path)) {
+			log_callback(GLB_LOG_ERROR, "File path is too long");
+			return;
+		}
+
+		/* Extract filename from path */
+		char* filename = strrchr(path, '/');
+		char* filename_win = strrchr(path, '\\');
+
+		if (!filename || (filename_win && filename_win > filename)) {
+			filename = filename_win;
+		}
+
+		filename = filename ? filename + 1 : path;
+
+		if (*filename == '\0' ||
+			strcmp(filename, ".") == 0 ||
+			strcmp(filename, "..") == 0 ||
+			strlen(filename) >= sizeof(destination->recv.path)) {
+			log_callback(GLB_LOG_ERROR, "Invalid filename");
+			return;
+		}
+
 		// Send logic
 		ConCommand cmd = { 0 };
 		cmd.command = CON_COMMAND_SEND;
-		cmd.length = strlen(path);
-		snprintf(cmd.payload, 120, "%s", path);
+		cmd.length = (uint32_t)strlen(filename);
+		memcpy(cmd.payload, filename, cmd.length + 1);
 
 		glbsendinfo_t info = { 0 };
 		info.channel_id = 0;
@@ -318,12 +341,25 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		}
 
 		snprintf(destination->send.path, 112, "%s", path);
-		destination->state = CON_STATE_PENDING;
+		destination->state |= CON_STATE_PENDING;
 
 		return;
 	}
 
 	log_callback(GLB_LOG_WARN, "Unknown command. Type 'help'.");
+}
+
+static int SendControlCommand(glbctx_t* ctx, glbconn_t* con, uint32_t command) {
+	ConCommand cmd = { 0 };
+	cmd.command = command;
+
+	glbsendinfo_t info = { 0 };
+	info.channel_id = 0;
+	info.con = con;
+	info.data = &cmd;
+	info.len = sizeof(cmd);
+
+	return glb_send(ctx, &info);
 }
 
 static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
@@ -362,43 +398,76 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 						break;
 					}
 
-					if (cmd.length == 0 || cmd.length >= sizeof(connection->recv.path)) {
+					if (cmd.length == 0 ||
+						cmd.length >= sizeof(connection->recv.path) ||
+						cmd.length >= sizeof(cmd.payload) ||
+						cmd.payload[cmd.length] != '\0') {
 						log_callback(GLB_LOG_WARN, "Invalid filename");
 						break;
 					}
 
-					memcpy(connection->recv.path, cmd.payload, cmd.length);
-					connection->recv.path[cmd.length] = '\0';
+					/* Filename must not contain path separators */
+					if (strchr(cmd.payload, '/') ||
+						strchr(cmd.payload, '\\') ||
+						strcmp(cmd.payload, ".") == 0 ||
+						strcmp(cmd.payload, "..") == 0) {
+						log_callback(GLB_LOG_WARN, "Invalid filename");
+						break;
+					}
 
+					memcpy(connection->recv.path, cmd.payload, cmd.length + 1);
 					connection->recv.file = fopen(connection->recv.path, "wb");
+
 					if (!connection->recv.file) {
 						log_callback(GLB_LOG_ERROR, "Cannot create destination file");
 						break;
 					}
 
+					if (SendControlCommand(ctx, con, CON_COMMAND_ACK) != GLB_SUCCESS) {
+						log_callback(GLB_LOG_ERROR, "Cannot send ACK");
+						fclose(connection->recv.file);
+						connection->recv.file = NULL;
+						connection->recv.path[0] = '\0';
+						break;
+					}
+
 					connection->state |= CON_STATE_F_RECV;
 
-					ConCommand cmd = { 0 };
-					cmd.command = CON_COMMAND_ACK;
-
-					glbsendinfo_t info = { 0 };
-					info.channel_id = 0;
-					info.con = connection->con;
-					info.data = &cmd;
-					info.len = sizeof(cmd);
-					if (glb_send(ctx, &info) != GLB_SUCCESS) {
-						log_callback(GLB_LOG_ERROR, "Cannot send file");
-						return;
-					}
+					log_callback(GLB_LOG_INFO, "Incoming file accepted");
 
 					break;
 				}
 				case CON_COMMAND_ACK: {
-					// Peer accepted our file transfer.
+					if (!(connection->state & CON_STATE_PENDING) ||
+						!connection->send.path[0]) {
+						log_callback(GLB_LOG_WARN, "Unexpected ACK");
+						break;
+					}
+
+					connection->state &= ~CON_STATE_PENDING;
+					connection->state |= CON_STATE_F_SEND;
+
+					log_callback(GLB_LOG_INFO, "Peer accepted file transfer");
+
 					break;
 				}
 				case CON_COMMAND_END: {
-					// Peer finished sending a file.
+					if (!(connection->state & CON_STATE_F_RECV)) {
+						log_callback(GLB_LOG_WARN,
+							"Unexpected END command");
+						break;
+					}
+
+					if (connection->recv.file) {
+						fclose(connection->recv.file);
+						connection->recv.file = NULL;
+					}
+
+					connection->recv.path[0] = '\0';
+					connection->state &= ~CON_STATE_F_RECV;
+					
+					log_callback(GLB_LOG_INFO, "File transfer completed");
+
 					break;
 				}
 				default: {
@@ -411,6 +480,42 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 		}
 		case 1: {
 			// File data.
+			uint8_t buffer[1024];
+
+			glbrecvinfo_t info = { 0 };
+			info.con = con;
+			info.channel_id = 1;
+			info.buffer = buffer;
+			info.buflen = sizeof(buffer);
+
+			int result = glb_popdata(ctx, &info);
+			if (result != GLB_SUCCESS) {
+				log_callback(GLB_LOG_ERROR, "Failed to pop file data");
+				return;
+			}
+
+			if (!(connection->state & CON_STATE_F_RECV) ||
+				!connection->recv.file) {
+				log_callback(GLB_LOG_WARN,
+					"Received file data without active transfer");
+				return;
+			}
+
+			if (info.datalen == 0) {
+				return;
+			}
+
+			size_t written = fwrite(buffer, 1, info.datalen, connection->recv.file);
+
+			if (written != info.datalen) {
+				log_callback(GLB_LOG_ERROR, "Failed to write received data");
+
+				fclose(connection->recv.file);
+				connection->recv.file = NULL;
+				connection->recv.path[0] = '\0';
+				connection->state &= ~CON_STATE_F_RECV;
+			}
+
 			break;
 		}
 		default: {
