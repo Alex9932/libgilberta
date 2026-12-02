@@ -8,6 +8,9 @@
 #include <ctype.h>
 #include "input.h"
 
+#define FT_SPEED_UPDATE_INTERVAL 500
+#define FT_PROGRESS_WIDTH 24
+
 #define MAX_CONNECTIONS 32
 
 #define CON_STATE_DISCONNECTED 0b00000000
@@ -18,11 +21,15 @@
 
 typedef struct ConTransfer {
 	FILE* file;
-	char  path[112];
+	char  path[128];
 	uint64_t size;
 	uint64_t transferred;
 	uint8_t  buffer[1024];
 	size_t   pending_len;
+	uint64_t start_time;
+	uint64_t last_time;
+	uint64_t last_transferred;
+	double   speed;
 } ConTransfer;
 
 typedef struct ConState {
@@ -47,7 +54,7 @@ typedef struct ConCommand {
 	uint32_t command;
 	uint32_t length;
 	uint64_t file_size;
-	char     payload[120];
+	char     payload[128];
 } ConCommand;
 
 static uint8_t     is_client   = 0;
@@ -61,6 +68,25 @@ static glbchan_t   channels[2] = {0};
 static char        command[INPUT_BUFFER_LENGTH];
 
 static ConState    connections[MAX_CONNECTIONS] = { 0 };
+
+// The same code as in timer.c
+#ifdef GILBERTA_WINDOWS
+#include <windows.h>
+static LARGE_INTEGER freq = { 0 };
+static uint64_t timer_get_current_ms() {
+	if (freq.QuadPart == 0) { QueryPerformanceFrequency(&freq); }
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	return (uint64_t)((now.QuadPart * 1000) / freq.QuadPart);
+}
+#else
+#include <time.h>
+static uint64_t timer_get_current_ms() {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000) + 1; // +1 to avoid 0 timestamp (0 means "not started")
+}
+#endif
 
 static void log_callback(GLBLogLevel level, const char* message) {
 	const char* level_str = "";
@@ -89,6 +115,99 @@ static int ProcessArgs(int argc, char** argv) {
 	}
 
 	return 0;
+}
+
+static void FTFormatSize(uint64_t bytes, char* buffer, size_t size) {
+	const char* units[] = { "B", "KiB", "MiB", "GiB" };
+
+	double value = (double)bytes;
+	int unit = 0;
+
+	while (value >= 1024.0 && unit < 3) {
+		value /= 1024.0;
+		unit++;
+	}
+
+	snprintf(buffer, size, "%.2f %s", value, units[unit]);
+}
+
+static void FTPrintProgress(const char* direction, const ConTransfer* transfer) {
+	double progress = transfer->size ? (double)transfer->transferred / (double)transfer->size : 1.0;
+
+	if (progress > 1.0) {
+		progress = 1.0;
+	}
+
+	int filled = (int)(progress * (FT_PROGRESS_WIDTH + 1));
+
+	char transferred[32];
+	char total[32];
+	char speed[32];
+
+	FTFormatSize(transfer->transferred, transferred, sizeof(transferred));
+	FTFormatSize(transfer->size, total, sizeof(total));
+	FTFormatSize((uint64_t)transfer->speed, speed, sizeof(speed));
+
+	uint64_t eta = 0;
+
+	if (transfer->speed > 0.0 && transfer->transferred < transfer->size) {
+		eta = (uint64_t)((transfer->size - transfer->transferred) / transfer->speed);
+	}
+
+	printf("\r%-8s [", direction);
+
+	for (int i = 0; i < FT_PROGRESS_WIDTH; i++) {
+		putchar(i < filled ? '#' : '-');
+	}
+
+	printf("] %5.1f%%  %s / %s  %s/s  ETA %02llu:%02llu",
+		progress * 100.0,
+		transferred,
+		total,
+		speed,
+		(unsigned long long)(eta / 60),
+		(unsigned long long)(eta % 60));
+
+	fflush(stdout);
+}
+
+static void FTPrintCompleted(const ConTransfer* transfer) {
+	uint64_t elapsed = timer_get_current_ms() - transfer->start_time;
+
+	double average_speed = elapsed ? (double)transfer->transferred * 1000.0 / (double)elapsed : 0.0;
+
+	char size[32];
+	char speed[32];
+
+	FTFormatSize(transfer->transferred, size, sizeof(size));
+	FTFormatSize((uint64_t)average_speed, speed, sizeof(speed));
+
+	printf("\nCompleted: %s transferred in %llu seconds (%s/s)\n", size, (unsigned long long)(elapsed / 1000), speed);
+}
+
+static void FTInitTransferStats(ConTransfer* transfer) {
+	uint64_t now = timer_get_current_ms();
+
+	transfer->start_time = now;
+	transfer->last_time = now;
+	transfer->last_transferred = transfer->transferred;
+	transfer->speed = 0.0;
+}
+
+static void FTUpdateTransferStats(ConTransfer* transfer) {
+	uint64_t now = timer_get_current_ms();
+	uint64_t elapsed = now - transfer->last_time;
+
+	if (elapsed < FT_SPEED_UPDATE_INTERVAL) {
+		return;
+	}
+
+	uint64_t delta = transfer->transferred - transfer->last_transferred;
+
+	transfer->speed = (double)delta * 1000.0 / (double)elapsed;
+
+	transfer->last_time = now;
+	transfer->last_transferred = transfer->transferred;
 }
 
 static int FTGetFileSize(FILE* file, uint64_t* size) {
@@ -400,8 +519,9 @@ static void ProcessCommand(const char* cmd, glbctx_t* ctx) {
 		destination->send.size = file_size;
 		destination->send.transferred = 0;
 		destination->send.pending_len = 0;
+		FTInitTransferStats(&destination->send);
 
-		snprintf(destination->send.path, 112, "%s", path);
+		snprintf(destination->send.path, 128, "%s", path);
 		destination->state |= CON_STATE_PENDING;
 
 		return;
@@ -471,6 +591,8 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 					connection->recv.size = cmd.file_size;
 					connection->recv.transferred = 0;
 					connection->recv.pending_len = 0;
+
+					FTInitTransferStats(&connection->recv);
 
 					if (!connection->recv.file) {
 						log_callback(GLB_LOG_ERROR, "Cannot create destination file");
@@ -687,6 +809,21 @@ static void ProcessSend(glbctx_t* ctx) {
 
             log_callback(GLB_LOG_INFO, "File transfer completed");
         }
+	}
+
+	// Update stats
+	for (int i = 0; i < MAX_CONNECTIONS; i++) {
+		ConState* connection = &connections[i];
+
+		if (connection->state & CON_STATE_F_SEND) {
+			FTUpdateTransferStats(&connection->send);
+			FTPrintProgress("Sending", &connection->send);
+		}
+
+		if (connection->state & CON_STATE_F_RECV) {
+			FTUpdateTransferStats(&connection->recv);
+			FTPrintProgress("Receiving", &connection->recv);
+		}
 	}
 }
 
