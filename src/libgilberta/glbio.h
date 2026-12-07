@@ -105,22 +105,21 @@ typedef enum GLBConnState {
  * @see glbconn_t @see glbctx_createconchannels()
  */
 typedef struct glbchannel_t {
-	glbqueue*  s_queue;    /**< Send queue (packets awaiting transmission) */
-	glbqueue*  r_queue;    /**< Receive queue */
-	glbwindow* tx_window;  /**< Transmit window (in flight packets) */
-	glbwindow* rx_window;  /**< Reorder window */
-	//uint32_t   seq;        /**< Current sequence number (for sending) */
-	//uint32_t   ack;        /**< Expected acknowledgment number (for receiving) */
-	uint32_t   seq;        /**< Next sequence number to assign */
-	uint32_t   ack;        /**< Next expected RX sequence number */
-	uint32_t   tx_base;    /**< Oldest unacknowledged TX sequence */
-	uint32_t   tx_next;    /**< Next sequence number to transmit */
-	uint32_t   tx_acked;   /**< TX ACK bitmap (bit 0 = tx_base) */
-	uint32_t   rx_ackbits; /**< RX bitmap (bit 0 = ack + 1) */
-	uint8_t    flags;      /**< Channel flags (GLB_CHANNEL_FLAG_*) */
-	uint8_t    priority;   /**< Channel priority (0 = highest) */
-	uint8_t    padding[2]; /**< Padding for alignment */
-	uint32_t   padding1;   /**< Padding for alignment */
+	glbqueue*  s_queue;     /**< Send queue (packets awaiting transmission) */
+	glbqueue*  r_queue;     /**< Receive queue */
+	glbwindow* tx_window;   /**< Transmit window (in flight packets) */
+	glbwindow* rx_window;   /**< Reorder window */
+	uint32_t   seq;         /**< Next sequence number to assign */
+	uint32_t   ack;         /**< Next expected RX sequence number */
+	uint32_t   tx_base;     /**< Oldest unacknowledged TX sequence */
+	uint32_t   tx_next;     /**< Next sequence number to transmit */
+	uint32_t   tx_acked;    /**< TX ACK bitmap (bit 0 = tx_base) */
+	uint32_t   rx_ackbits;  /**< RX bitmap (bit 0 = ack + 1) */
+	uint32_t   rx_seq;      /**< Latest accepted RX sequence */
+	uint8_t    rx_seq_valid;/**< Whether rx_seq contains a valid sequence number */
+	uint8_t    flags;       /**< Channel flags (GLB_CHANNEL_FLAG_*) */
+	uint8_t    priority;    /**< Channel priority (0 = highest) */
+	uint8_t    padding;     /**< Padding for alignment */
 } glbchannel_t;
 
 /**

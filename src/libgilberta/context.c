@@ -233,6 +233,19 @@ glbctx_t* glbctx_create(const glbcfg_t* config) {
 	if (config->channel_count == 0) {
 		return NULL; // Invalid argument
 	}
+	if (!config->channels) {
+		return NULL;
+	}
+	for (size_t i = 0; i < config->channel_count; i++) {
+		uint8_t flags = config->channels[i].flags;
+		// 3 channel modes are supported
+		// GLB_CHANNEL_FLAG_RELIABLE_UNORDERED is not supported yet
+		if (flags != GLB_CHANNEL_FLAG_RELIABLE_ORDERED ||
+			flags != GLB_CHANNEL_FLAG_UNRELIABLE_SEQUENCED || 
+			flags != GLB_CHANNEL_FLAG_UNRELIABLE_UNORDERED) {
+			return NULL;
+		}
+	}
 	if (config->alloc && config->alloc->malloc && config->alloc->free) {
 		galloc = *config->alloc;
 	}

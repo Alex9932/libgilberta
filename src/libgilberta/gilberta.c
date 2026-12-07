@@ -370,8 +370,16 @@ static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel
 	uint32_t seq        = pkg->header.seq;
 	uint8_t  channel_id = pkg->header.channel_id;
 
-	// Non ordered channels
-	if ((channel->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) == 0) {
+	// Unreliable channels
+	if ((channel->flags & GLB_CHANNEL_FLAG_RELIABLE_BIT) == 0) {
+
+		// Drop outdated
+		if (channel->flags & GLB_CHANNEL_FLAG_SEQUENCED_BIT) {
+			if (channel->rx_seq_valid && glb_seqdiff(seq, channel->rx_seq) <= 0) {
+				return GLB_SUCCESS;
+			}
+		}
+
 		glbqueue* queue = channel->r_queue;
 
 		if (glbqueue_is_full(queue) || glbqueue_size(ctx->eventqueue) + GLB_EVENT_RESERVE >= ctx->eventqueue->capacity) {
@@ -380,6 +388,11 @@ static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel
 
 		if (glbqueue_push(queue, pkg) != GLB_SUCCESS) {
 			return GLB_ERROR_QUEUE_FULL;
+		}
+
+		if (channel->flags & GLB_CHANNEL_FLAG_SEQUENCED_BIT) {
+			channel->rx_seq = seq;
+			channel->rx_seq_valid = 1;
 		}
 
 		channel->ack++;
@@ -598,7 +611,7 @@ static void glb_send_data(glbctx_t* ctx) {
 				for (size_t ch = 0; ch < ctx->channel_count; ch++) {
 					glbchannel_t* chan = &con->channels[ch];
 
-					if (chan->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) {
+					if (chan->flags & GLB_CHANNEL_FLAG_RELIABLE_BIT) {
 						glb_fill_tx_window(chan);
 						glb_send_tx_window(ctx, con, chan);
 						continue;
@@ -1003,7 +1016,7 @@ int glb_tick(glbctx_t* ctx) {
 			if (glbctx_addrequal(&con->peer_addr, &from_addr) != GLB_SUCCESS) {
 				// New address (potential NAT rebind or address migration)
 
-				if ((channel->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) && pkg.header.seq == channel->ack) {
+				if ((channel->flags & GLB_CHANNEL_FLAG_RELIABLE_BIT) && pkg.header.seq == channel->ack) {
 					ctx->logger(GLB_LOG_WARN, "[gilberta] Connection migrated to new address");
 					con->peer_addr = from_addr;
 					con->peer_addr_len = addr_len;
@@ -1044,7 +1057,7 @@ int glb_tick(glbctx_t* ctx) {
 
 			glbchannel_t* channel = &con->channels[headerptr->channel_id];
 
-			if (channel->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) {
+			if (channel->flags & GLB_CHANNEL_FLAG_RELIABLE_BIT) {
 				glb_process_data_ack(channel, headerptr->ack, headerptr->ack_bits);
 			}
 #if 0
