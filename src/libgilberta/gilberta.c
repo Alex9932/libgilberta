@@ -343,6 +343,7 @@ static int glb_deliver_ordered(glbctx_t* ctx, glbconn_t* con, glbchannel_t* chan
 }
 
 static int glb_drain_rx_window(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel) {
+	uint32_t drained = 0;
 	for (;;) {
 		glbpkg buffered;
 
@@ -360,9 +361,31 @@ static int glb_drain_rx_window(glbctx_t* ctx, glbconn_t* con, glbchannel_t* chan
 
 		channel->ack++;
 		channel->rx_ackbits >>= 1;
+		drained++;
 	}
 
-	return GLB_SUCCESS;
+	return drained;
+}
+
+static void glb_drain_all_rx_windows(glbctx_t* ctx) {
+	for (size_t i = 0; i < ctx->connection_count; i++) {
+		glbconn_t* con = &ctx->connections[i];
+
+		if (con->state != GLB_CONNECTION_ESTABLISHED || !con->channels) {
+			continue;
+		}
+
+		for (size_t cid = 0; cid < ctx->channel_count; cid++) {
+			glbchannel_t* ch = &con->channels[cid];
+			if ((ch->flags & GLB_CHANNEL_FLAG_RELIABLE_BIT) == 0) {
+				continue;
+			}
+
+			if (glb_drain_rx_window(ctx, con, ch) > 0) {
+				glb_send_data_ack(ctx, con, ch, (uint8_t)ch);
+			}
+		}
+	}
 }
 
 static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel, glbpkg* pkg) {
@@ -395,8 +418,6 @@ static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel
 			channel->rx_seq_valid = 1;
 		}
 
-		channel->ack++;
-
 		glbevent_t event = { 0 };
 		event.type = GLB_EVENT_RECEIVE;
 		event.receive.connection = con;
@@ -405,8 +426,6 @@ static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel
 
 		return GLB_SUCCESS;
 	}
-
-	glb_drain_rx_window(ctx, con, channel);
 
 	int32_t diff = glb_seqdiff(seq, channel->ack);
 
@@ -432,6 +451,8 @@ static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel
 		channel->rx_ackbits >>= 1;
 
 		glb_send_data_ack(ctx, con, channel, channel_id);
+
+		glb_drain_rx_window(ctx, con, channel);
 
 		return GLB_SUCCESS;
 	}
@@ -1150,6 +1171,9 @@ int glb_tick(glbctx_t* ctx) {
 
 		}
 	}
+
+	// Drain all pending rx windows
+	glb_drain_all_rx_windows(ctx);
 
 	// Precess TX data
 	glb_send_data(ctx);

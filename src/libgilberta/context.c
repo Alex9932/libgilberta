@@ -240,8 +240,8 @@ glbctx_t* glbctx_create(const glbcfg_t* config) {
 		uint8_t flags = config->channels[i].flags;
 		// 3 channel modes are supported
 		// GLB_CHANNEL_FLAG_RELIABLE_UNORDERED is not supported yet
-		if (flags != GLB_CHANNEL_FLAG_RELIABLE_ORDERED ||
-			flags != GLB_CHANNEL_FLAG_UNRELIABLE_SEQUENCED || 
+		if (flags != GLB_CHANNEL_FLAG_RELIABLE_ORDERED &&
+			flags != GLB_CHANNEL_FLAG_UNRELIABLE_SEQUENCED &&
 			flags != GLB_CHANNEL_FLAG_UNRELIABLE_UNORDERED) {
 			return NULL;
 		}
@@ -447,13 +447,14 @@ int glbctx_writeack(glbctx_t* ctx, glbconn_t* con, uint32_t ack) {
 	for (size_t i = 0; i < ctx->channel_count; i++) {
 		glbchannel_t* channel = &con->channels[i];
 
-		channel->seq        = con->seq;
-		channel->ack        = ack;
-
-		channel->tx_base    = con->seq;
-		channel->tx_next    = con->seq;
-		channel->tx_acked   = 0;
-		channel->rx_ackbits = 0;
+		channel->seq          = con->seq;
+		channel->ack          = ack;
+		channel->tx_base      = con->seq;
+		channel->tx_next      = con->seq;
+		channel->tx_acked     = 0;
+		channel->rx_ackbits   = 0;
+		channel->rx_seq       = 0;
+		channel->rx_seq_valid = 0;
 
 	}
 
