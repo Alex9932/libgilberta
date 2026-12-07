@@ -132,6 +132,14 @@ static void FTFormatSize(uint64_t bytes, char* buffer, size_t size) {
 }
 
 static void FTPrintProgress(const char* direction, const ConTransfer* transfer) {
+
+	uint64_t now = timer_get_current_ms();
+	uint64_t elapsed = now - transfer->last_time;
+
+	if (elapsed < FT_SPEED_UPDATE_INTERVAL) {
+		return;
+	}
+
 	double progress = transfer->size ? (double)transfer->transferred / (double)transfer->size : 1.0;
 
 	if (progress > 1.0) {

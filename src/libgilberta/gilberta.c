@@ -382,7 +382,7 @@ static void glb_drain_all_rx_windows(glbctx_t* ctx) {
 			}
 
 			if (glb_drain_rx_window(ctx, con, ch) > 0) {
-				glb_send_data_ack(ctx, con, ch, (uint8_t)ch);
+				glb_send_data_ack(ctx, con, ch, (uint8_t)cid);
 			}
 		}
 	}
@@ -450,9 +450,8 @@ static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel
 		channel->ack++;
 		channel->rx_ackbits >>= 1;
 
-		glb_send_data_ack(ctx, con, channel, channel_id);
-
 		glb_drain_rx_window(ctx, con, channel);
+		glb_send_data_ack(ctx, con, channel, channel_id);
 
 		return GLB_SUCCESS;
 	}
