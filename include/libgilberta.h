@@ -160,17 +160,27 @@ typedef enum GLBErrorCode {
 /** @brief Use both IPv4 and IPv6 for UDP transport (server mode, listening socket only) */
 #define GLB_FLAG_NETWORK_MIXED (GLB_FLAG_NETWORK_V4 | GLB_FLAG_NETWORK_V6)
 
+/** @brief Channel flag bit: require reliable delivery. */
+#define GLB_CHANNEL_FLAG_RELIABLE_BIT 0b00000001
+
+/** @brief Channel flag bit: require sequenced delivery. */
+#define GLB_CHANNEL_FLAG_SEQUENCED_BIT 0b00000010
+
+/* Easy-to-use channel flags */
 /** @brief Channel flag: require reliable delivery with ordering (retransmission, ordering). */
-#define GLB_CHANNEL_FLAG_RELIABLE_ORDERED     0x01
+#define GLB_CHANNEL_FLAG_RELIABLE_ORDERED     (GLB_CHANNEL_FLAG_RELIABLE_BIT | GLB_CHANNEL_FLAG_SEQUENCED_BIT)
 
-/** @brief Channel flag: require reliable delivery without ordering (retransmission only). */
-#define GLB_CHANNEL_FLAG_RELIABLE_UNORDERED   0x02
+/* Easy-to-use channel flags */
+/** @brief NOT SUPPORTED YET Channel flag: require reliable delivery without ordering (retransmission only). */
+#define GLB_CHANNEL_FLAG_RELIABLE_UNORDERED   GLB_CHANNEL_FLAG_RELIABLE_BIT
 
-/** @brief Channel flag: unreliable delivery, newest packets only (ordering). */
-#define GLB_CHANNEL_FLAG_UNRELIABLE_SEQUENCED 0x03
+/* Easy-to-use channel flags */
+/** @brief Channel flag: unreliable delivery, newest packets only (sequencing). */
+#define GLB_CHANNEL_FLAG_UNRELIABLE_SEQUENCED GLB_CHANNEL_FLAG_SEQUENCED_BIT
 
+/* Easy-to-use channel flags */
 /** @brief Channel flag: unreliable delivery (raw UDP). */
-#define GLB_CHANNEL_FLAG_UNRELIABLE_UNORDERED 0x04
+#define GLB_CHANNEL_FLAG_UNRELIABLE_UNORDERED 0x00
 
 /* ================================= */
 /*  Opaque types                     */
