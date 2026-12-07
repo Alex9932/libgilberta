@@ -24,7 +24,7 @@
 * @endcode
 * 
 * @author Alex9932
-* @version 1.0
+* @version 2.0
 * @date 2026
 */
 
@@ -131,10 +131,10 @@ typedef enum GLBErrorCode {
 	GLB_ERROR_OUT_OF_MEMORY,      /**< Failed to allocate memory */
 	GLB_ERROR_QUEUE_FULL,         /**< Queue is full, operation impossible */
 	GLB_ERROR_QUEUE_EMPTY,        /**< Queue is empty, operation impossible */
-	GLB_ERROR_WINDOW_OUT_OF_RANGE,/**<  */
-	GLB_ERROR_WINDOW_DUPLICATE,   /**<  */
-	GLB_ERROR_WINDOW_INVALID_SEQ, /**<  */
-	GLB_ERROR_WINDOW_EMPTY,       /**<  */
+	GLB_ERROR_WINDOW_OUT_OF_RANGE,/**< Sequence number is outside the window range */
+	GLB_ERROR_WINDOW_DUPLICATE,   /**< Packet with the same sequence number already exists */
+	GLB_ERROR_WINDOW_INVALID_SEQ, /**< Window slot is occupied by a different sequence number */
+	GLB_ERROR_WINDOW_EMPTY,       /**< No packet exists at the requested sequence number */
 	GLB_ERROR_MESSAGE_TOO_LONG,   /**< Message exceeds MTU (1024 bytes) */
 	GLB_ERROR_SOCKET_CREATION,    /**< Failed to create UDP socket */
 	GLB_ERROR_SOCKET_BINDING,     /**< Failed to bind() socket to address */
@@ -253,7 +253,8 @@ typedef struct glblog_t {
  *
  * An array of these structures is passed to glbcfg_t.channels.
  *
- * @see glbcfg_t @see GLB_CHANNEL_FLAG_RELIABLE
+ * @see glbcfg_t @see GLB_CHANNEL_FLAG_RELIABLE_BIT
+ * @see glbcfg_t @see GLB_CHANNEL_FLAG_SEQUENCED_BIT
  */
 typedef struct glbchan_t {
 	uint8_t  priority; /**< Channel priority (0 = highest) */
@@ -559,7 +560,7 @@ GLB_DECLSPEC int glb_close(glbconn_t* con);
  * @retval GLB_ERROR_QUEUE_FULL if channel queue is full.
  * @retval GLB_ERROR_CONNECTION_CLOSED if connection is not in ESTABLISHED state.
  *
- * @note For reliable delivery, the channel must have the GLB_CHANNEL_FLAG_RELIABLE flag.
+ * @note For reliable delivery, the channel must have the GLB_CHANNEL_FLAG_RELIABLE_BIT flag.
  * @see glb_tick() @see glbsendinfo_t
  */
 GLB_DECLSPEC int glb_send(glbctx_t* ctx, glbsendinfo_t* info);

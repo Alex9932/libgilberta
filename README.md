@@ -25,7 +25,9 @@ ENet is good, RakNet is heavy, and writing your own wheel is a tradition. Gilber
 - Channel‑based messaging with priority levels (last one is not implemented yet).
 - IPv4 and IPv6 (with dual-stack server) support.
 - UDP transport with control flags (SYN/ACK/FIN/RST/PING).
-- Reliable delivery option with retransmission and ordering.
+- Reliable Ordered delivery using Selective Repeat (retransmission and in-order delivery).
+- Unreliable Sequenced delivery (newer packets supersede older ones).
+- Unreliable Unordered delivery (UDP datagrams without retransmission or ordering).
 - Event polling with `glb_pollevent()`.
 - Cryptographically secure random identifiers and sequence numbers.
 - RTT measurement and connection statistics.
@@ -35,9 +37,12 @@ ENet is good, RakNet is heavy, and writing your own wheel is a tradition. Gilber
 
 Gilberta is under active development. The public API and wire protocol may change.
 
+- Reliable Ordered channels use Selective Repeat with a 32-packet transmission and receive window.
+- Unreliable channels do not use retransmission.
+- Reliable Unordered delivery is declared in the API but is not supported yet.
 - Channel priority values are part of the configuration API, but priority-based scheduling is not implemented yet.
-- Reliable channels currently use a stop-and-wait mechanism. Selective Repeat is not implemented.
-- The protocol header uses host byte order. Only little-endian hosts are supported; big-endian interoperability is not available.
+- Channel configuration is local: both peers must use the same number of channels and the same channel modes in the same order. Channel configuration is not negotiated during the handshake.
+- The protocol header uses host byte order. Only little-endian hosts are supported.
 
 ## 🌐 Network Configuration
 
@@ -82,6 +87,48 @@ glbcfg_t cfg = {
 };
 ```
 
+## 📡 Channels and Delivery Modes
+
+Gilberta uses logical channels to separate application data streams.
+Each channel has an independent delivery mode and priority setting.
+
+Channel IDs correspond to their positions in the `channels` configuration array.
+
+### Delivery modes
+
+| Mode | Flag | Reliability | Ordering |
+|------|------|-------------|----------|
+| Reliable Ordered | `GLB_CHANNEL_FLAG_RELIABLE_ORDERED` | Yes | Yes |
+| Unreliable Sequenced | `GLB_CHANNEL_FLAG_UNRELIABLE_SEQUENCED` | No | Newest packets only |
+| Unreliable Unordered | `GLB_CHANNEL_FLAG_UNRELIABLE_UNORDERED` | No | No |
+
+#### Reliable Ordered
+
+Provides reliable delivery with retransmission and in-order delivery.
+
+Gilberta uses Selective Repeat (SR): multiple packets can be in flight, and individually acknowledged packets do not need to be retransmitted.
+
+Each reliable channel maintains its own transmission and receive windows. The current window capacity is 32 packets.
+
+#### Unreliable Sequenced
+
+Provides delivery without retransmission.
+
+Packets are accepted only if their sequence number is newer than the latest accepted packet. Older or reordered packets are discarded.
+
+This mode is useful for data where fresh information is more important than receiving every update, such as player position or periodic state updates.
+
+#### Unreliable Unordered
+
+Provides basic UDP datagram delivery.
+
+No retransmission, ordering, or duplicate suppression is performed. Packets may be lost, duplicated, or delivered out of order.
+
+This mode is suitable for application data that handles these conditions itself.
+
+> **Note:** `GLB_CHANNEL_FLAG_RELIABLE_UNORDERED` is declared but not
+> supported yet. Configurations using this mode are rejected by `glb_create()`.
+
 ## 📦 Protocol Header
 
 | Field          | Type      | Description |
@@ -95,9 +142,10 @@ glbcfg_t cfg = {
 | `client_gen`   | uint16_t  | Generation counter (default 0) |
 | `client_id`    | uint16_t  | Client ID (0xFFFF for initiation) |
 | `checksum`     | uint16_t  | CRC16 Modbus of data (0xFFFF if no data) |
-| `wnd`          | uint16_t  | Window size (flow control) |
+| `wnd`          | uint16_t  | Reserved; currently unused (Planned: window size for flow control) |
 | `seq`          | uint32_t  | Sequence number |
 | `ack`          | uint32_t  | Acknowledgment number |
+| `ack_bits`     | uint32_t  | Selective acknowledgment bitmap |
 > ⚠️ **Endianness:** all multi-byte header fields are transmitted in host byte order
 > with no conversion. Gilberta currently supports **little-endian hosts only**
 > (x86/x86-64, ARM/ARM64, RISC-V). Communication between little-endian and
@@ -141,8 +189,8 @@ The output (static/dynamic library) will be placed in `bin/` or `lib/`.
 
 int main() {
     glbchan_t channel = {
-        .priority = 0,                        // highest priority (not implemented yet)
-        .flags    = GLB_CHANNEL_FLAG_RELIABLE // reliable delivery
+        .priority = 0,                                // highest priority (not implemented yet)
+        .flags    = GLB_CHANNEL_FLAG_RELIABLE_ORDERED // reliable delivery
     };
 
     glbcfg_t cfg = {
@@ -203,8 +251,8 @@ int main() {
 
 int main() {
     glbchan_t channel = {
-        .priority = 0,                        // highest priority (not implemented yet)
-        .flags    = GLB_CHANNEL_FLAG_RELIABLE // reliable delivery
+        .priority = 0,                                // highest priority (not implemented yet)
+        .flags    = GLB_CHANNEL_FLAG_RELIABLE_ORDERED // reliable delivery
     };
 
     glbcfg_t cfg = {
