@@ -93,7 +93,7 @@ int glb_connect(glbctx_t* ctx) {
 
 	con->conn_id.generation = 0x00;
 	con->conn_id.id = 0xFFFF;
-	con->loss_count = 0;
+	//con->loss_count = 0;
 	con->rtt = 0;
 #if 0
 	struct sockaddr_in* server_addr = &con->peer_addr;
@@ -292,7 +292,7 @@ static void glb_send_tx_window(glbctx_t* ctx, glbconn_t* con, glbchannel_t* ch) 
 
 		if (pkg.retransmit_count > GLB_MAX_RETRY) {
 			// Stalled
-			con->loss_count++;
+			//con->loss_count++;
 			pkg.retransmit_count = 0;
 
 			glbevent_t event = { 0 };
@@ -824,7 +824,7 @@ int glb_tick(glbctx_t* ctx) {
 			con->state = GLB_CONNECTION_SYN_RCVD;
 			con->retry = 0;
 			con->rtt   = 0;
-			con->loss_count = 0;
+			//con->loss_count = 0;
 			con->peer_addr = from_addr;
 			con->peer_addr_len = addr_len;
 			// Send SYN ACK
@@ -1252,8 +1252,8 @@ int glb_getconinfo(glbconn_t* con, glbconinfo_t* info) {
 	info->channel_count = con->ctx->channel_count;
 	info->state = con->state;
 	info->rtt = con->rtt;
-	info->loss = con->loss_count;
-	info->desync = con->desync_count;
+	//info->loss = con->loss_count;
+	//info->desync = con->desync_count;
 
 	// Convert IP address to string and set port
 	if (con->peer_addr.ss_family == AF_INET) {
