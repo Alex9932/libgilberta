@@ -50,14 +50,14 @@
  *   [Header] (28 bytes)
  *    uint16_t magic        // Magic number to identify Gilberta packets
  *    uint16_t payload_len; // Payload length
- *    uint8_t  version;     // Protocol version (1)
+ *    uint8_t  version;     // Protocol version (2)
  *    uint8_t  channel_id;  // Channel ID
  *    uint8_t  chan_flags;  // Channel flags
  *    uint8_t  ctrl_flags;  // Control flags ACK / SYN / PING / FIN / RST
  *    uint16_t client_gen;  // Client generation
  *    uint16_t client_id;   // Client ID (0xFFFF for initiate connection)
  *    uint16_t checksum;    // CRC16 modbus checksum (data only, for header-only packet = 0xFFFF)
- *    uint16_t wnd;         // Window size
+ *    uint16_t wnd;         // Window size (planned for flow control)
  *    uint32_t seq;         // Sequence number (sended packet)
  *    uint32_t ack;         // Acknowledgment number (next expected packet number)
  *    uint32_t ack_bits;    // Received packets
@@ -239,7 +239,7 @@ typedef struct glballoc_t {
  * @struct glblog_t
  * @brief Logger configuration.
  *
- * If log_func == NULL, logging is disabled.
+ * If log_func == NULL, logging uses default callbacks.
  *
  * @see glbcfg_t
  */
@@ -280,7 +280,7 @@ typedef struct glbcfg_t {
 	uint16_t    eventqueue_length; /**< Event queue size (recommended 32–256) */
 	uint16_t    max_connections;   /**< Max number of connections (for server) */
 	glballoc_t* alloc;             /**< Custom allocator (NULL = malloc/free) */
-	glblog_t*   log;               /**< Custom logger (NULL = disabled) */
+	glblog_t*   log;               /**< Custom logger */
 	glbchan_t*  channels;          /**< Array of channel configs (length = channel_count) */
 } glbcfg_t;
 

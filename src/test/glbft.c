@@ -131,14 +131,14 @@ static void FTFormatSize(uint64_t bytes, char* buffer, size_t size) {
 	snprintf(buffer, size, "%.2f %s", value, units[unit]);
 }
 
-static void FTPrintProgress(const char* direction, const ConTransfer* transfer) {
+static void FTPrintProgress(const char* direction, const ConState* constate, const ConTransfer* transfer) {
 
 	uint64_t now = timer_get_current_ms();
 	uint64_t elapsed = now - transfer->last_time;
 
-	if (elapsed < FT_SPEED_UPDATE_INTERVAL) {
-		return;
-	}
+	//if (elapsed < FT_SPEED_UPDATE_INTERVAL) {
+	//	return;
+	//}
 
 	double progress = transfer->size ? (double)transfer->transferred / (double)transfer->size : 1.0;
 
@@ -156,6 +156,9 @@ static void FTPrintProgress(const char* direction, const ConTransfer* transfer) 
 	FTFormatSize(transfer->size, total, sizeof(total));
 	FTFormatSize((uint64_t)transfer->speed, speed, sizeof(speed));
 
+	glbconinfo_t info = { 0 };
+	glb_getconinfo(constate->con, &info);
+
 	uint64_t eta = 0;
 
 	if (transfer->speed > 0.0 && transfer->transferred < transfer->size) {
@@ -168,13 +171,14 @@ static void FTPrintProgress(const char* direction, const ConTransfer* transfer) 
 		putchar(i < filled ? '#' : '-');
 	}
 
-	printf("] %5.1f%%  %s / %s  %s/s  ETA %02llu:%02llu",
+	printf("] %5.1f%%  %s / %s  %s/s  ETA %02llu:%02llu  RTT %u ms",
 		progress * 100.0,
 		transferred,
 		total,
 		speed,
 		(unsigned long long)(eta / 60),
-		(unsigned long long)(eta % 60));
+		(unsigned long long)(eta % 60),
+		info.rtt);
 
 	fflush(stdout);
 }
@@ -825,12 +829,12 @@ static void ProcessSend(glbctx_t* ctx) {
 
 		if (connection->state & CON_STATE_F_SEND) {
 			FTUpdateTransferStats(&connection->send);
-			FTPrintProgress("Sending", &connection->send);
+			FTPrintProgress("** Sending", connection, &connection->send);
 		}
 
 		if (connection->state & CON_STATE_F_RECV) {
 			FTUpdateTransferStats(&connection->recv);
-			FTPrintProgress("Receiving", &connection->recv);
+			FTPrintProgress("** Receiving", connection, &connection->recv);
 		}
 	}
 }
