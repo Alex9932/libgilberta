@@ -24,7 +24,7 @@
 * @endcode
 * 
 * @author Alex9932
-* @version 0.1
+* @version 2.0
 * @date 2026
 */
 
@@ -47,19 +47,20 @@
  *   - Transfer control mechanisms (reliable delivery, retransmission, ordering)
  *
  * Protocol design (packet header):
- *   [Header] (24 bytes)
+ *   [Header] (28 bytes)
  *    uint16_t magic        // Magic number to identify Gilberta packets
  *    uint16_t payload_len; // Payload length
- *    uint8_t  version;     // Protocol version (1)
+ *    uint8_t  version;     // Protocol version (2)
  *    uint8_t  channel_id;  // Channel ID
  *    uint8_t  chan_flags;  // Channel flags
  *    uint8_t  ctrl_flags;  // Control flags ACK / SYN / PING / FIN / RST
  *    uint16_t client_gen;  // Client generation
  *    uint16_t client_id;   // Client ID (0xFFFF for initiate connection)
  *    uint16_t checksum;    // CRC16 modbus checksum (data only, for header-only packet = 0xFFFF)
- *    uint16_t wnd;         // Window size
- *    uint32_t seq;         // Sequence number
- *    uint32_t ack;         // Acknowledgment number
+ *    uint16_t wnd;         // Window size (planned for flow control)
+ *    uint32_t seq;         // Sequence number (sended packet)
+ *    uint32_t ack;         // Acknowledgment number (next expected packet number)
+ *    uint32_t ack_bits;    // Received packets
  *
  * Usage:
  *   - Create a context with glb_create() and a configuration.
@@ -124,19 +125,23 @@ typedef enum GLBLogLevel {
  * @see glb_geterror() @see glb_getstring()
  */
 typedef enum GLBErrorCode {
-	GLB_SUCCESS = 0,            /**< Operation completed successfully */
-	GLB_ERROR_UNKNOWN,          /**< Unknown/unclassified error */
-	GLB_ERROR_INVALID_ARGUMENT, /**< Invalid argument passed (NULL, wrong size, etc.) */
-	GLB_ERROR_OUT_OF_MEMORY,    /**< Failed to allocate memory */
-	GLB_ERROR_QUEUE_FULL,       /**< Queue is full, operation impossible */
-	GLB_ERROR_QUEUE_EMPTY,      /**< Queue is empty, operation impossible */
-	GLB_ERROR_MESSAGE_TOO_LONG, /**< Message exceeds MTU (1024 bytes) */
-	GLB_ERROR_SOCKET_CREATION,  /**< Failed to create UDP socket */
-	GLB_ERROR_SOCKET_BINDING,   /**< Failed to bind() socket to address */
-	GLB_ERROR_CONNECTION_CLOSED,/**< Connection is already closed or torn down */
-	GLB_ERROR_SEND_FAILED,      /**< Failed to send packet (sendto) */
-	GLB_ERROR_RECV_FAILED,      /**< Failed to receive packet (recvfrom) */
-	GLB_ERROR_MAX_ENUM = 0x7F   /**< Internal value — upper enum bound */
+	GLB_SUCCESS = 0,              /**< Operation completed successfully */
+	GLB_ERROR_UNKNOWN,            /**< Unknown/unclassified error */
+	GLB_ERROR_INVALID_ARGUMENT,   /**< Invalid argument passed (NULL, wrong size, etc.) */
+	GLB_ERROR_OUT_OF_MEMORY,      /**< Failed to allocate memory */
+	GLB_ERROR_QUEUE_FULL,         /**< Queue is full, operation impossible */
+	GLB_ERROR_QUEUE_EMPTY,        /**< Queue is empty, operation impossible */
+	GLB_ERROR_WINDOW_OUT_OF_RANGE,/**< Sequence number is outside the window range */
+	GLB_ERROR_WINDOW_DUPLICATE,   /**< Packet with the same sequence number already exists */
+	GLB_ERROR_WINDOW_INVALID_SEQ, /**< Window slot is occupied by a different sequence number */
+	GLB_ERROR_WINDOW_EMPTY,       /**< No packet exists at the requested sequence number */
+	GLB_ERROR_MESSAGE_TOO_LONG,   /**< Message exceeds MTU (1024 bytes) */
+	GLB_ERROR_SOCKET_CREATION,    /**< Failed to create UDP socket */
+	GLB_ERROR_SOCKET_BINDING,     /**< Failed to bind() socket to address */
+	GLB_ERROR_CONNECTION_CLOSED,  /**< Connection is already closed or torn down */
+	GLB_ERROR_SEND_FAILED,        /**< Failed to send packet (sendto) */
+	GLB_ERROR_RECV_FAILED,        /**< Failed to receive packet (recvfrom) */
+	GLB_ERROR_MAX_ENUM = 0x7F     /**< Internal value — upper enum bound */
 } GLBErrorCode;
 
 /* ================================= */
@@ -155,8 +160,27 @@ typedef enum GLBErrorCode {
 /** @brief Use both IPv4 and IPv6 for UDP transport (server mode, listening socket only) */
 #define GLB_FLAG_NETWORK_MIXED (GLB_FLAG_NETWORK_V4 | GLB_FLAG_NETWORK_V6)
 
-/** @brief Channel flag: require reliable delivery (retransmission, ordering). */
-#define GLB_CHANNEL_FLAG_RELIABLE 0x01
+/** @brief Channel flag bit: require reliable delivery. */
+#define GLB_CHANNEL_FLAG_RELIABLE_BIT 0b00000001
+
+/** @brief Channel flag bit: require sequenced delivery. */
+#define GLB_CHANNEL_FLAG_SEQUENCED_BIT 0b00000010
+
+/* Easy-to-use channel flags */
+/** @brief Channel flag: require reliable delivery with ordering (retransmission, ordering). */
+#define GLB_CHANNEL_FLAG_RELIABLE_ORDERED     (GLB_CHANNEL_FLAG_RELIABLE_BIT | GLB_CHANNEL_FLAG_SEQUENCED_BIT)
+
+/* Easy-to-use channel flags */
+/** @brief NOT SUPPORTED YET Channel flag: require reliable delivery without ordering (retransmission only). */
+#define GLB_CHANNEL_FLAG_RELIABLE_UNORDERED   GLB_CHANNEL_FLAG_RELIABLE_BIT
+
+/* Easy-to-use channel flags */
+/** @brief Channel flag: unreliable delivery, newest packets only (sequencing). */
+#define GLB_CHANNEL_FLAG_UNRELIABLE_SEQUENCED GLB_CHANNEL_FLAG_SEQUENCED_BIT
+
+/* Easy-to-use channel flags */
+/** @brief Channel flag: unreliable delivery (raw UDP). */
+#define GLB_CHANNEL_FLAG_UNRELIABLE_UNORDERED 0x00
 
 /* ================================= */
 /*  Opaque types                     */
@@ -215,7 +239,7 @@ typedef struct glballoc_t {
  * @struct glblog_t
  * @brief Logger configuration.
  *
- * If log_func == NULL, logging is disabled.
+ * If log_func == NULL, logging uses default callbacks.
  *
  * @see glbcfg_t
  */
@@ -229,11 +253,12 @@ typedef struct glblog_t {
  *
  * An array of these structures is passed to glbcfg_t.channels.
  *
- * @see glbcfg_t @see GLB_CHANNEL_FLAG_RELIABLE
+ * @see glbcfg_t @see GLB_CHANNEL_FLAG_RELIABLE_BIT
+ * @see glbcfg_t @see GLB_CHANNEL_FLAG_SEQUENCED_BIT
  */
 typedef struct glbchan_t {
 	uint8_t  priority; /**< Channel priority (0 = highest) */
-	uint8_t  flags;    /**< Combination of GLB_CHANNEL_FLAG_* */
+	uint8_t  flags;    /**< Combination of GLB_CHANNEL_FLAG_* (low 2 bits - transmission mode) */
 } glbchan_t;
 
 /**
@@ -255,7 +280,7 @@ typedef struct glbcfg_t {
 	uint16_t    eventqueue_length; /**< Event queue size (recommended 32–256) */
 	uint16_t    max_connections;   /**< Max number of connections (for server) */
 	glballoc_t* alloc;             /**< Custom allocator (NULL = malloc/free) */
-	glblog_t*   log;               /**< Custom logger (NULL = disabled) */
+	glblog_t*   log;               /**< Custom logger */
 	glbchan_t*  channels;          /**< Array of channel configs (length = channel_count) */
 } glbcfg_t;
 
@@ -272,14 +297,13 @@ typedef struct glbcfg_t {
  * @see glb_getconinfo()
  */
 typedef struct glbconinfo_t {
-	char     inet_addr[128]; /**< Peer's IPv4 address in string form ("a.b.c.d") */
-	uint16_t inet_port;      /**< Peer's port */
-	uint8_t  state;          /**< Connection state (GLBConnState) */
-	uint8_t  channel_count;  /**< Number of channels in the connection */
-	uint32_t rtt;            /**< Round trip time */
-	uint32_t loss;           /**< Packet loss */
-	uint32_t desync;         /**< DESYNC errors */
-	// TODO: Add more connection info (e.g. latency, remote address, etc.)
+	char     inet_addr[128];   /**< Peer's IPv4 address in string form ("a.b.c.d") */
+	uint16_t inet_port;        /**< Peer's port */
+	uint8_t  state;            /**< Connection state (GLBConnState) */
+	uint8_t  channel_count;    /**< Number of channels in the connection */
+	uint32_t rtt;              /**< Round trip time */
+	uint32_t retransmit_count; /**< Retransmit count */
+	// TODO: Add more connection info
 } glbconinfo_t;
 
 /* ==================================== */
@@ -535,7 +559,7 @@ GLB_DECLSPEC int glb_close(glbconn_t* con);
  * @retval GLB_ERROR_QUEUE_FULL if channel queue is full.
  * @retval GLB_ERROR_CONNECTION_CLOSED if connection is not in ESTABLISHED state.
  *
- * @note For reliable delivery, the channel must have the GLB_CHANNEL_FLAG_RELIABLE flag.
+ * @note For reliable delivery, the channel must have the GLB_CHANNEL_FLAG_RELIABLE_BIT flag.
  * @see glb_tick() @see glbsendinfo_t
  */
 GLB_DECLSPEC int glb_send(glbctx_t* ctx, glbsendinfo_t* info);

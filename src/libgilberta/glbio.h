@@ -13,6 +13,7 @@
 
 #include "libgilberta.h"
 #include "queue.h"
+#include "window.h"
 #include "timer.h"
 
 #if defined(GILBERTA_WINDOWS)
@@ -42,11 +43,11 @@ static const GSocketHandle SOCKET_NULL_HANDLE = -1; /**< Invalid handle */
 /** @brief Maximum UDP packet payload size (excluding header). */
 #define GILBERTA_MTU 1024
 
-/** @brief Protocol magic number ('GB' = 0x4242). */
+/** @brief Protocol magic number ('GB' = 0x4247 LE). */
 #define GILBERTA_PROTO_MAGIC 0x4247 // 'GB'
 
-/** @brief Protocol version (current = 1). */
-#define GILBERTA_PROTO_VERSION 1
+/** @brief Protocol version (current = 2). */
+#define GILBERTA_PROTO_VERSION 2
 
 /* ================================= */
 /*  Address and ID types             */
@@ -104,14 +105,21 @@ typedef enum GLBConnState {
  * @see glbconn_t @see glbctx_createconchannels()
  */
 typedef struct glbchannel_t {
-	glbqueue* s_queue;    /**< Send queue (packets awaiting transmission) */
-	glbqueue* r_queue;    /**< Receive queue */
-	uint32_t  seq;        /**< Current sequence number (for sending) */
-	uint32_t  ack;        /**< Expected acknowledgment number (for receiving) */
-	uint8_t   flags;      /**< Channel flags (GLB_CHANNEL_FLAG_*) */
-	uint8_t   priority;   /**< Channel priority (0 = highest) */
-	uint8_t   padding[2]; /**< Padding for alignment */
-	uint32_t  padding1;   /**< Padding for alignment */
+	glbqueue*  s_queue;     /**< Send queue (packets awaiting transmission) */
+	glbqueue*  r_queue;     /**< Receive queue */
+	glbwindow* tx_window;   /**< Transmit window (in flight packets) */
+	glbwindow* rx_window;   /**< Reorder window */
+	uint32_t   seq;         /**< Next sequence number to assign */
+	uint32_t   ack;         /**< Next expected RX sequence number */
+	uint32_t   tx_base;     /**< Oldest unacknowledged TX sequence */
+	uint32_t   tx_next;     /**< Next sequence number to transmit */
+	uint32_t   tx_acked;    /**< TX ACK bitmap (bit 0 = tx_base) */
+	uint32_t   rx_ackbits;  /**< RX bitmap (bit 0 = ack + 1) */
+	uint32_t   rx_seq;      /**< Latest accepted RX sequence */
+	uint8_t    rx_seq_valid;/**< Whether rx_seq contains a valid sequence number */
+	uint8_t    flags;       /**< Channel flags (GLB_CHANNEL_FLAG_*) */
+	uint8_t    priority;    /**< Channel priority (0 = highest) */
+	uint8_t    padding;     /**< Padding for alignment */
 } glbchannel_t;
 
 /**
@@ -123,22 +131,21 @@ typedef struct glbchannel_t {
  * @see glbctx_t @see glbchannel_t
  */
 typedef struct glbconn_t {
-	glbctx_t*    ctx;             /**< Parent context */
-	glbaddr_t    peer_addr;       /**< Peer address (IP + port) */
-	glbaddrlen_t peer_addr_len;   /**< Peer address length */
-	glbconid_t   conn_id;         /**< Peer's logical ID */
-	uint8_t      state;           /**< Current state (GLBConnState) */
-	uint8_t      retry;           /**< Handshake retry counter */
-	uint8_t      keepalive_retry; /**< Padding */
-	uint8_t      padding2;        /**< Padding */
-	uint32_t     loss_count;      /**< Count of lost packets (for statistics) */
-	uint32_t     desync_count;    /**< Count of DESYNC events (for statistics) */
-	uint32_t     rtt;             /**< Round-trip time in milliseconds */
-	uint32_t     seq;             /**< Sequence number for initialize connection */
-	uint32_t     ack;             /**< Acknowledgment number for initialize connection */
-	glbchannel_t*  channels;      /**< Array of channels (NULL if CLOSED) */
-	glbtimestamp_t time;          /**< Time of last activity (for timeouts) */
-	glbtimestamp_t keepalive;     /**< Ping timestamp */
+	glbctx_t*    ctx;              /**< Parent context */
+	glbaddr_t    peer_addr;        /**< Peer address (IP + port) */
+	glbaddrlen_t peer_addr_len;    /**< Peer address length */
+	glbconid_t   conn_id;          /**< Peer's logical ID */
+	uint8_t      state;            /**< Current state (GLBConnState) */
+	uint8_t      retry;            /**< Handshake retry counter */
+	uint8_t      keepalive_retry;  /**< Keepalive retry counter */
+	uint8_t      padding2;         /**< Padding */
+	uint32_t     retransmit_count; /**< Success retransmission count */
+	uint32_t     rtt;              /**< Round-trip time in milliseconds */
+	uint32_t     seq;              /**< Sequence number for initialize connection */
+	uint32_t     ack;              /**< Acknowledgment number for initialize connection */
+	glbchannel_t*  channels;       /**< Array of channels (NULL if CLOSED) */
+	glbtimestamp_t time;           /**< Time of last activity (for timeouts) */
+	glbtimestamp_t keepalive;      /**< Ping timestamp */
 } glbconn_t;
 
 /* ================================= */
@@ -170,7 +177,7 @@ typedef struct glbconn_t {
  * @struct glbpkgheader
  * @brief Gilberta protocol packet header.
  *
- * Size: 24 bytes. All fields in host byte order (little-endian).
+ * Size: 28 bytes. All fields in host byte order (little-endian).
  *
  * @note Checksum is computed only for data,
  *       excluding the header. For packets without payload checksum = 0xFFFF.
@@ -190,9 +197,10 @@ typedef struct glbpkgheader {
 	uint16_t client_gen;     /**< Client ID generation */
 	uint16_t client_id;      /**< Client ID (0xFFFF for initiation) */
 	uint16_t checksum;       /**< CRC16 Modbus of data (0xFFFF if no data) */
-	uint16_t wnd;            /**< Window size (flow control) */
-	uint32_t seq;            /**< Sequence number */
-	uint32_t ack;            /**< Acknowledgment number */
+	uint16_t wnd;            /**< Advertised receive window size (flow control) */
+	uint32_t seq;            /**< Packet sequence number */
+	uint32_t ack;            /**< Next expected sequence number */
+	uint32_t ack_bits;       /**< Selective ACK bitmap (bit 0 = ack + 1) */
 } glbpkgheader;
 
 /**

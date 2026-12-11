@@ -1,6 +1,6 @@
 PROJECT_NAME           = "libgilberta"
 OUTPUT_DIRECTORY       = docs
-INPUT                  = src/libgilberta
+INPUT                  = include src/libgilberta
 RECURSIVE              = YES
 GENERATE_HTML          = YES
 GENERATE_LATEX         = NO
