@@ -402,6 +402,7 @@ glbconn_t* glbctx_findemptyconn(glbctx_t* ctx) {
 			con->padding2 = 0;
 			con->channels = NULL;
 			con->time = 0;
+			con->retransmit_count = 0;
 			return con;
 		}
 	}

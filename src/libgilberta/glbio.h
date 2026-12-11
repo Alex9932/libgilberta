@@ -139,7 +139,7 @@ typedef struct glbconn_t {
 	uint8_t      retry;            /**< Handshake retry counter */
 	uint8_t      keepalive_retry;  /**< Keepalive retry counter */
 	uint8_t      padding2;         /**< Padding */
-	uint32_t     retransmit_count; /**< Count of lost packets (for statistics) */
+	uint32_t     retransmit_count; /**< Success retransmission count */
 	uint32_t     rtt;              /**< Round-trip time in milliseconds */
 	uint32_t     seq;              /**< Sequence number for initialize connection */
 	uint32_t     ack;              /**< Acknowledgment number for initialize connection */

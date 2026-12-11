@@ -1,4 +1,4 @@
-﻿![](https://raw.githubusercontent.com/Alex9932/libgilberta/dev/libgilberta-banner.png)
+﻿![](libgilberta-banner.png)
 ![Build](https://github.com/Alex9932/libgilberta/actions/workflows/build.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-MIT-yellow)
 
@@ -290,6 +290,7 @@ int main() {
 
             // Wait for GLB_EVENT_CONNECT before sending
             if (ev.type == GLB_EVENT_CONNECT) {
+                info.con = ev.connect.connection;
                 glb_send(ctx, &info);
                 break;
             }

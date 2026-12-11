@@ -285,7 +285,6 @@ static void glb_send_tx_window(glbctx_t* ctx, glbconn_t* con, glbchannel_t* ch) 
 
 		if (pkg.retransmit_count > GLB_MAX_RETRY) {
 			// Stalled
-			pkg.retransmit_count = 0;
 
 			glbevent_t event = { 0 };
 			event.type = GLB_EVENT_STALLED;
