@@ -171,14 +171,15 @@ static void FTPrintProgress(const char* direction, const ConState* constate, con
 		putchar(i < filled ? '#' : '-');
 	}
 
-	printf("] %5.1f%%  %s / %s  %s/s  ETA %02llu:%02llu  RTT %u ms",
+	printf("] %5.1f%%  %s / %s  %s/s  ETA %02llu:%02llu  RTT %u ms, Retransmissions: %u  ",
 		progress * 100.0,
 		transferred,
 		total,
 		speed,
 		(unsigned long long)(eta / 60),
 		(unsigned long long)(eta % 60),
-		info.rtt);
+		info.rtt,
+		info.retransmit_count);
 
 	fflush(stdout);
 }
@@ -650,8 +651,7 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 				}
 				case CON_COMMAND_END: {
 					if (!(connection->state & CON_STATE_F_RECV)) {
-						log_callback(GLB_LOG_WARN,
-							"Unexpected END command");
+						log_callback(GLB_LOG_WARN, "Unexpected END command");
 						break;
 					}
 
@@ -662,7 +662,7 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 
 					connection->recv.path[0] = '\0';
 					connection->state &= ~CON_STATE_F_RECV;
-					
+					FTPrintCompleted(&connection->recv);
 					log_callback(GLB_LOG_INFO, "File transfer completed");
 
 					break;
@@ -720,6 +720,7 @@ static void ProcessReceiveEvent(glbctx_t* ctx, glbevent_t* event) {
 				connection->recv.path[0] = '\0';
 				connection->state &= ~CON_STATE_F_RECV;
 
+				FTPrintCompleted(&connection->recv);
 				log_callback(GLB_LOG_INFO, "File transfer completed");
 			}
 
@@ -759,6 +760,7 @@ static void ProcessSend(glbctx_t* ctx) {
 				transfer->path[0] = '\0';
 				connection->state &= ~CON_STATE_F_SEND;
 
+				FTPrintCompleted(&connection->send);
 				log_callback(GLB_LOG_INFO, "File transfer completed");
 				continue;
 			}
@@ -819,6 +821,7 @@ static void ProcessSend(glbctx_t* ctx) {
             transfer->path[0] = '\0';
             connection->state &= ~CON_STATE_F_SEND;
 
+			FTPrintCompleted(&connection->send);
             log_callback(GLB_LOG_INFO, "File transfer completed");
         }
 	}

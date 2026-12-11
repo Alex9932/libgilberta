@@ -93,18 +93,7 @@ int glb_connect(glbctx_t* ctx) {
 
 	con->conn_id.generation = 0x00;
 	con->conn_id.id = 0xFFFF;
-	//con->loss_count = 0;
 	con->rtt = 0;
-#if 0
-	struct sockaddr_in* server_addr = &con->peer_addr;
-
-	server_addr->sin_family = AF_INET;
-	server_addr->sin_port = htons(ctx->inet_port);
-	if (inet_pton(AF_INET, ctx->inet_addr, &server_addr->sin_addr) != 1) {
-		ctx->logger(GLB_LOG_ERROR, "[gilberta] Invalid IP address is set.");
-		return GLB_ERROR_INVALID_ARGUMENT;
-	}
-#endif
 
 	memset(&con->peer_addr, 0, sizeof(con->peer_addr));
 	if (ctx->flags & GLB_FLAG_NETWORK_V6) {
@@ -288,11 +277,14 @@ static void glb_send_tx_window(glbctx_t* ctx, glbconn_t* con, glbchannel_t* ch) 
 		}
 
 		glbtime_start(&pkg.timestamp, GLB_RETRANSMISSION_TIMEOUT);
+		if (pkg.retransmit_count > 0) {
+			con->retransmit_count++;
+		}
+
 		pkg.retransmit_count++;
 
 		if (pkg.retransmit_count > GLB_MAX_RETRY) {
 			// Stalled
-			//con->loss_count++;
 			pkg.retransmit_count = 0;
 
 			glbevent_t event = { 0 };
@@ -469,76 +461,6 @@ static int glb_receive_data(glbctx_t* ctx, glbconn_t* con, glbchannel_t* channel
 	glb_send_data_ack(ctx, con, channel, channel_id);
 
 	return GLB_SUCCESS;
-
-#if 0
-	char buffer[128];
-
-	// Сheck sequence number, drop duplicates, etc.
-	if (glb_seqdiff(pkg->header.seq, channel->ack) < 0 && channel->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) {
-		// Old packet
-		snprintf(buffer, 128, "[gilberta] Old packet detected! Sequence number %u, expected %u (channel: %u)", pkg->header.seq, channel->ack, (uint32_t)pkg->header.channel_id);
-		ctx->logger(GLB_LOG_DEBUG, buffer);
-
-		// Send ack
-
-		uint32_t ack = pkg->header.seq; // Save sequence
-		glbpkg_init(&pkg, con->conn_id, GLB_CTRL_FLAG_ACK | GLB_CTRL_FLAG_DATA, pkg->header.channel_id);
-		pkg->header.ack = ack;
-		pkg->header.seq = channel->seq;
-		//printf("RESEND s:%u a:%u\n", pkg.header.seq, pkg.header.ack);
-		glbio_send(ctx, pkg, (struct sockaddr*)&con->peer_addr, con->peer_addr_len);
-
-		return GLB_SUCCESS;
-	}
-
-	//if (headerptr->seq > channel->ack && channel->flags & GLB_CHANNEL_FLAG_RELIABLE) {
-	if (glb_seqdiff(pkg->header.seq, channel->ack) > 0 && channel->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) {
-		// packet from future, add this one to window and mark ackbits
-
-
-
-#if 0
-		con->desync_count++;
-		snprintf(buffer, 128, "[gilberta] DESYNC! Sequence number %u, expected %u (channel: %u)", pkg->header.seq, channel->ack, (uint32_t)pkg->header.channel_id);
-		ctx->logger(GLB_LOG_ERROR, buffer);
-#endif
-		return GLB_SUCCESS;
-	}
-
-	glbqueue* queue = channel->r_queue;
-	if (glbqueue_is_full(queue) || glbqueue_size(ctx->eventqueue) + GLB_EVENT_RESERVE >= ctx->eventqueue->capacity) {
-		ctx->logger(GLB_LOG_DEBUG, "[gilberta] Receive queue full, packet dropped");
-		return GLB_ERROR_QUEUE_FULL;
-	}
-
-	//printf("[gilberta] DATA RECVD [channel seq:%u ack:%u] [header seq:%u ack:%u]\n",
-	//	channel->seq, channel->ack,
-	//	headerptr->seq, headerptr->ack
-	//);
-
-
-	glbqueue_push(queue, pkg);
-	channel->ack++;// = headerptr->seq; // Update ack for this channel
-
-	// Send ACK for this data packet if reliable delivery channel
-	uint32_t cid = pkg->header.channel_id; // Save channel id
-	uint32_t ack = pkg->header.seq; // Save sequence
-	if (channel->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) {
-		glbpkg_init(pkg, con->conn_id, GLB_CTRL_FLAG_ACK | GLB_CTRL_FLAG_DATA, cid);
-		pkg->header.ack = ack;
-		pkg->header.seq = channel->seq;
-		//printf("SEND s:%u a:%u\n", pkg.header.seq, pkg.header.ack);
-		glbio_send(ctx, pkg, (struct sockaddr*)&con->peer_addr, con->peer_addr_len);
-	}
-
-	glbevent_t event = { 0 };
-	event.type = GLB_EVENT_RECEIVE;
-	event.receive.connection = con;
-	event.receive.channel = cid;
-	glbqueue_push(ctx->eventqueue, &event);
-
-	return GLB_SUCCESS;
-#endif
 }
 
 static void glb_send_data(glbctx_t* ctx) {
@@ -647,52 +569,6 @@ static void glb_send_data(glbctx_t* ctx) {
 						glbio_send(ctx, pkg_ptr, (struct sockaddr*)&con->peer_addr, con->peer_addr_len);
 						glbqueue_pop(chan->s_queue, NULL);
 					}
-
-#if 0
-					size_t queue_size = glbqueue_size(chan->s_queue);
-					if (queue_size == 0) {
-						continue;
-					}
-
-					glbpkg* pkg_ptr = NULL;
-					if (glbqueue_peek(chan->s_queue, (void**)&pkg_ptr) != GLB_SUCCESS || !pkg_ptr) {
-						continue;
-					}
-					if (glbtime_isexpired(&pkg_ptr->timestamp)) {
-						// Resend packet
-
-						//printf("Sending pkg: s:%u a:%u (channel s:%u a:%u)\n", pkg_ptr->header.seq, pkg_ptr->header.ack, chan->seq, chan->ack);
-
-						glbio_send(ctx, pkg_ptr, (struct sockaddr*)&con->peer_addr, con->peer_addr_len);
-
-						if ((chan->flags & GLB_CHANNEL_FLAG_RELIABLE_ORDERED) == 0) {
-							// Not reliable channel, pop the packet from the queue to avoid infinite retransmission
-							glbqueue_pop(chan->s_queue, NULL);
-							continue;
-						}
-
-						// Restart timer for retransmission
-						glbtime_start(&pkg_ptr->timestamp, GLB_RETRANSMISSION_TIMEOUT);
-						// Increment retransmission count
-						pkg_ptr->retransmit_count++;
-
-						if (pkg_ptr->retransmit_count > GLB_MAX_RETRY) {
-							// Do not give-up
-							//glbqueue_pop(chan->s_queue, &pkg);
-							con->loss_count++;
-
-							// Try again
-							pkg_ptr->retransmit_count = 0;
-
-							// Notify the application about this packet / generate event
-							glbevent_t event = { 0 };
-							event.type = GLB_EVENT_STALLED;
-							event.stalled.connection = con;
-							event.stalled.seq = pkg_ptr->header.seq;
-							glbqueue_push(ctx->eventqueue, &event);
-						}
-					}
-#endif
 
 				}
 
@@ -1080,16 +956,6 @@ int glb_tick(glbctx_t* ctx) {
 			if (channel->flags & GLB_CHANNEL_FLAG_RELIABLE_BIT) {
 				glb_process_data_ack(channel, headerptr->ack, headerptr->ack_bits);
 			}
-#if 0
-			glbpkg* lpkg = NULL;
-			while (glbqueue_peek(channel->s_queue, (void**)&lpkg) == GLB_SUCCESS) {
-				if (glb_seqdiff(lpkg->header.seq, headerptr->ack) >= 0) {
-					break;
-				}
-
-				glbqueue_pop(channel->s_queue, NULL); // Remove acknowledged packet from send queue
-			}
-#endif
 
 			continue;
 		}
@@ -1252,8 +1118,7 @@ int glb_getconinfo(glbconn_t* con, glbconinfo_t* info) {
 	info->channel_count = con->ctx->channel_count;
 	info->state = con->state;
 	info->rtt = con->rtt;
-	//info->loss = con->loss_count;
-	//info->desync = con->desync_count;
+	info->retransmit_count = con->retransmit_count;
 
 	// Convert IP address to string and set port
 	if (con->peer_addr.ss_family == AF_INET) {

@@ -297,14 +297,13 @@ typedef struct glbcfg_t {
  * @see glb_getconinfo()
  */
 typedef struct glbconinfo_t {
-	char     inet_addr[128]; /**< Peer's IPv4 address in string form ("a.b.c.d") */
-	uint16_t inet_port;      /**< Peer's port */
-	uint8_t  state;          /**< Connection state (GLBConnState) */
-	uint8_t  channel_count;  /**< Number of channels in the connection */
-	uint32_t rtt;            /**< Round trip time */
-//	uint32_t loss;           /**< Packet loss */
-//	uint32_t desync;         /**< DESYNC errors */
-	// TODO: Add more connection info (e.g. latency, remote address, etc.)
+	char     inet_addr[128];   /**< Peer's IPv4 address in string form ("a.b.c.d") */
+	uint16_t inet_port;        /**< Peer's port */
+	uint8_t  state;            /**< Connection state (GLBConnState) */
+	uint8_t  channel_count;    /**< Number of channels in the connection */
+	uint32_t rtt;              /**< Round trip time */
+	uint32_t retransmit_count; /**< Retransmit count */
+	// TODO: Add more connection info
 } glbconinfo_t;
 
 /* ==================================== */
