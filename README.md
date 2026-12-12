@@ -177,7 +177,43 @@ premake5 xcode4      # Xcode (macOS)
 - **Visual Studio**: open the generated `.sln` and build.
 - **Xcode**: open the project and build.
 
-The output (static/dynamic library) will be placed in `bin/` or `lib/`.
+## 🔌 Integration into Other Projects
+
+Gilberta can be integrated into existing Premake5-based projects as a Git submodule.
+
+### 1. Add Gilberta as a Git submodule
+
+From your project root:
+
+```bash
+git submodule add https://github.com/Alex9932/libgilberta.git external/libgilberta
+git submodule update --init --recursive
+```
+
+### 2. Include the Gilberta build script
+
+In your project's `premake5.lua`, include the `libgilberta.lua` script:
+
+```lua
+include "external/libgilberta/libgilberta.lua"
+```
+
+This registers the Gilberta project in your Premake workspace and allows your project to reference it as a dependency.
+
+### 3. Link against Gilberta
+
+Add Gilberta to the dependencies of your project:
+
+```lua
+links {
+    "libgilberta"
+}
+```
+
+Make sure the include and link paths match your submodule location and workspace configuration.
+
+**Note:** Gilberta is included as a submodule, so the repository is pinned to a specific commit. To update it, pull the desired changes inside the submodule and commit the updated submodule reference in your project.
+
 
 ## 💻 Basic Usage
 
